@@ -13,6 +13,7 @@
 #include <ws2tcpip.h>
 #include <bits/ostream.tcc>
 #include "utils/socketio.h"
+#include "utils/event-loop.h"
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -108,29 +109,80 @@ int main() {
         std::cerr << "listen failed with error: " << WSAGetLastError() << '\n';
     }
 
+    std::vector<EventLoop::Connection*> clientConnections{};
+
+    // the event loop
+    std::vector<WSAPOLLFD> pollArgs{};
+    EventLoop::setSocketToNonBlocking(listenSocket);
 
     while (true) {
-        std::cout << "listening on socket...\n";
+        // step 1 - prepare the arguments of the poll
+        pollArgs.clear();
 
-        sockaddr_in clientAddress{};
-        socklen_t clientAddressLength = sizeof(clientAddress);
+        WSAPOLLFD clientPollArgs{listenSocket, POLLRDNORM, 0};
+        pollArgs.push_back(clientPollArgs);
 
-        const SOCKET clientSocket{accept(listenSocket, reinterpret_cast<SOCKADDR *>(&clientAddress), &clientAddressLength)};
+        for (EventLoop::Connection* clientConnection : clientConnections) {
+            if (!clientConnection) {
+                continue;
+            }
 
-        if (clientSocket == INVALID_SOCKET) {
-            std::cerr << "accept failed with error: " << WSAGetLastError() << '\n';
+            WSAPOLLFD clientPollArg{clientConnection->socket, POLLERR, 0};
+
+            if (clientConnection->wantsRead) {
+                clientPollArg.events |= POLLRDNORM;
+            }
+            if (clientConnection->wantsWrite) {
+                clientPollArg.events |= POLLWRNORM;
+            }
+
+            pollArgs.push_back(clientPollArg);
+        }
+
+        // step 2 - poll the sockets
+        const int pollResult{WSAPoll(pollArgs.data(), static_cast<ULONG>(pollArgs.size()), -1)};
+        if (pollResult == SOCKET_ERROR && errno == EINTR) {
+            // this is not an error, it means the poll was interrupted by a signal
+            // retry
             continue;
         }
 
-        std::cout << "Accepted connection from " << inet_ntoa(clientAddress.sin_addr) << ':' << ntohs(clientAddress.sin_port) << '\n';
+        if (pollResult == 0) {
+            std::cout << "error polling sockets: " << WSAGetLastError() << '\n';
+        }
 
-        while (true) {
-            if (const int err{oneRequest(clientSocket)}) {
-                std::cerr << "error processing request: " << err << '\n';
-                break;
+        // handle the listening sockets
+        if (pollArgs[0].revents) {
+            if (EventLoop::Connection* newConnection{EventLoop::handleAccept(listenSocket)}) {
+                // add the new connection to the list of client connections
+                if (clientConnections.size() <= static_cast<std::size_t>(newConnection->socket)) {
+                    clientConnections.resize(newConnection->socket + 1);
+                }
+                clientConnections[newConnection->socket] = newConnection;
             }
         }
-        closesocket(clientSocket);
+
+        // handle the connection sockets
+        for (std::size_t i{1}; i < pollArgs.size(); ++i) {
+            const auto ready{pollArgs[i].revents};
+            EventLoop::Connection* connection{clientConnections[pollArgs[i].fd]};
+
+            if (ready & POLLRDNORM) {
+                EventLoop::handleRead(connection);
+            }
+            if (ready & POLLWRNORM) {
+                EventLoop::handleWrite(connection);
+            }
+
+            // close the socket on error, or if the app wants to close it
+            if ((ready & POLLERR) || connection->wantsClose) {
+                closesocket(connection->socket);
+                clientConnections[connection->socket] = nullptr;
+                delete connection;
+            }
+
+        }
+
     }
 
     closesocket(listenSocket);

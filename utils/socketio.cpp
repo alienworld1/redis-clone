@@ -1,4 +1,5 @@
 #include <cassert>
+#include <iostream>
 #include "socketio.h"
 
 int32_t SocketIO::readFull(const SOCKET socket, char* buffer, int size) {
@@ -31,4 +32,5 @@ int32_t SocketIO::writeAll(const SOCKET socket, const char *buffer, int size) {
     }
     return 0;
 }
+
 
