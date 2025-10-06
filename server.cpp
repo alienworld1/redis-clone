@@ -18,6 +18,7 @@
 #pragma comment(lib, "Ws2_32.lib")
 
 constexpr int maxBufferSize{4096};
+constexpr int portNumber{1234};
 
 static void readAndWrite(const SOCKET socket) {
     char readBuffer[64]{};
@@ -95,7 +96,7 @@ int main() {
 
     sockaddr_in service{};
     service.sin_family = AF_INET;
-    service.sin_port = htons(1234);
+    service.sin_port = htons(portNumber);
     service.sin_addr.s_addr = htonl(INADDR_ANY);
 
     if (const int bindResult{bind(listenSocket, reinterpret_cast<SOCKADDR *>(&service), sizeof(service))}; bindResult == SOCKET_ERROR) {
@@ -119,44 +120,52 @@ int main() {
         // step 1 - prepare the arguments of the poll
         pollArgs.clear();
 
-        WSAPOLLFD clientPollArgs{listenSocket, POLLRDNORM, 0};
+        WSAPOLLFD clientPollArgs{listenSocket, POLLIN, 0};
         pollArgs.push_back(clientPollArgs);
 
         for (EventLoop::Connection* clientConnection : clientConnections) {
             if (!clientConnection) {
                 continue;
             }
+            std::cout << "client connected\n";
 
-            WSAPOLLFD clientPollArg{clientConnection->socket, POLLERR, 0};
+            WSAPOLLFD clientPollArg{clientConnection->socket, 0, 0};
 
             if (clientConnection->wantsRead) {
-                clientPollArg.events |= POLLRDNORM;
+                std::cout << "client wants read\n";
+                clientPollArg.events |= POLLIN;
             }
             if (clientConnection->wantsWrite) {
-                clientPollArg.events |= POLLWRNORM;
+                std::cout << "client wants write\n";
+                clientPollArg.events |= POLLOUT;
             }
 
             pollArgs.push_back(clientPollArg);
         }
 
         // step 2 - poll the sockets
-        const int pollResult{WSAPoll(pollArgs.data(), static_cast<ULONG>(pollArgs.size()), -1)};
+        std::cout << "PollArg events: " << pollArgs.size() << '\n';
+        const int pollResult{WSAPoll(pollArgs.data(), pollArgs.size(), -1)};
+        std::cerr << "pollResult: " << pollResult << '\n';
+
         if (pollResult == SOCKET_ERROR && errno == EINTR) {
             // this is not an error, it means the poll was interrupted by a signal
             // retry
             continue;
         }
 
-        if (pollResult == 0) {
-            std::cout << "error polling sockets: " << WSAGetLastError() << '\n';
+        if (pollResult == SOCKET_ERROR) {
+            std::cerr << "error polling sockets: " << WSAGetLastError() << '\n';
+            std::exit(EXIT_FAILURE);
         }
 
         // handle the listening sockets
         if (pollArgs[0].revents) {
             if (EventLoop::Connection* newConnection{EventLoop::handleAccept(listenSocket)}) {
                 // add the new connection to the list of client connections
-                if (clientConnections.size() <= static_cast<std::size_t>(newConnection->socket)) {
-                    clientConnections.resize(newConnection->socket + 1);
+                std::cout << "adding new connection: " << newConnection->socket <<"\n";
+                if (clientConnections.size() <= newConnection->socket) {
+                    clientConnections.resize(newConnection->socket + 1, nullptr);
                 }
                 clientConnections[newConnection->socket] = newConnection;
             }
@@ -167,10 +176,14 @@ int main() {
             const auto ready{pollArgs[i].revents};
             EventLoop::Connection* connection{clientConnections[pollArgs[i].fd]};
 
-            if (ready & POLLRDNORM) {
+            std::cout << "handling connection sockets: " << ready << "\n";
+
+            if (ready & POLLIN) {
+                std::cout << "handling reads\n";
                 EventLoop::handleRead(connection);
             }
-            if (ready & POLLWRNORM) {
+            if (ready & POLLOUT) {
+                std::cout << "handling writes\n";
                 EventLoop::handleWrite(connection);
             }
 

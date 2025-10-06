@@ -39,6 +39,8 @@ namespace EventLoop {
     // non-blocking write
     void handleWrite(Connection* connection);
 
+    // try one request if there is enough data
+    // returns true if a request was successfully processed
     bool tryOneRequest(Connection* connection);
 }
 
